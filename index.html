@@ -78,7 +78,9 @@
 <div id="btn-capacidades-menu" class="admin-only" onclick="abrirModalCapacidades(); toggleMenu();" style="display: none; align-items: center; gap: 8px; cursor: pointer;">
     <span>📏</span> Capacidades
 </div>
-
+<div id="btn-limpieza-menu" class="admin-only" onclick="limpiarSaldosEnCero(); toggleMenu();" style="display: none; align-items: center; gap: 8px; cursor: pointer;">
+    <span>🧹</span> Limpiar saldos en cero
+</div>
     <div id="btn-gestion-maestro-menu" class="admin-only" onclick="abrirModalGestionMaestro(); toggleMenu();" style="display: none; align-items: center; gap: 8px; cursor: pointer;">
         <span>🏷️</span> Gestionar Maestro PP
     </div>
@@ -654,11 +656,12 @@
 
 <!-- Enlace directo a tu lógica externa -->
     <script src="app.js?v=3"></script>
+    <script src="limpieza.js?v=1"></script>
     <script src="material-critico.js?v=3"></script>
     <script src="capacidades.js?v=3"></script>
     <script src="ocupacion.js?v=3"></script>
     <script src="mapa.js?v=3"></script>
-    <script src="descarga.js?v=1"></script>
+    <script src="descarga.js?v=3"></script>
     <script src="graficos.js?v=3"></script>
     <script src="uso.js?v=1"></script>
     <script src="comprometido.js?v=1"></script>

@@ -9,7 +9,7 @@
 // Lectura con la cámara: Tesseract.js (se descarga solo desde jsDelivr la primera vez que se usa)
 // ====================================================================
 
-const DS = { MAX_LINEAS: 8 };
+const DS = { MAX_LINEAS: 8, KG_MINIMO: 0.5 };   // KG_MINIMO: por debajo de esto un saldo es "polvo" decimal y se ignora
 let dsContadorLineas = 0;
 let dsDesdeFoto = false;      // los datos del formulario vienen de la lectura de una foto
 let dsWorker = null;          // lector de texto (se reutiliza mientras la pantalla está abierta)
@@ -85,11 +85,12 @@ function dsEstado() {
             if (!Array.isArray(item)) return;
             const [id, cap] = item;
             let usados = 0;
-            if (db[id]) for (const pp in db[id]) usados += db[id][pp].bultos || 0;
+            if (db[id]) for (const pp in db[id]) { const it = db[id][pp]; if ((it.kg || 0) >= DS.KG_MINIMO) usados += it.bultos || 0; }
+            usados = Math.round(usados * 100) / 100;
             const zona = (typeof MAPAS_BODEGA !== 'undefined' && MAPAS_BODEGA[clave] && MAPAS_BODEGA[clave].zonas[id]) || null;
             estado[id] = {
                 id, bodega: clave, cap, orden: orden++,
-                libre: Math.max(0, cap - usados),
+                libre: Math.max(0, Math.floor(cap - usados + 0.05)),      // bultos libres enteros
                 excepcion: EXCEPCIONES.includes(id),
                 cx: zona ? zona[0] + zona[2] / 2 : null,
                 cy: zona ? zona[1] + zona[3] / 2 : null
@@ -111,7 +112,8 @@ function dsPresencia() {
     const ppEn = {}, codEn = {};
     for (const loc in db) {
         for (const pp in db[loc]) {
-            const b = db[loc][pp].bultos || 0;
+            if ((db[loc][pp].kg || 0) < DS.KG_MINIMO) continue;
+            const b = Math.round((db[loc][pp].bultos || 0) * 100) / 100;
             if (!(b > 0)) continue;
             (ppEn[pp] = ppEn[pp] || []).push({ id: loc, bultos: b });
             const cod = (maestroProductos[pp] || {}).codigo;
@@ -143,7 +145,7 @@ function dsAsignarLinea(linea, estado, pres) {
     };
     const aEstado = (lista) => lista.map(x => estado[x.id]).filter(Boolean);
     const anclasPP = aEstado((pres.ppEn[linea.pp] || []).slice().sort((a, b) => b.bultos - a.bultos));
-    const bultosPP = (e) => ((pres.ppEn[linea.pp] || []).find(x => x.id === e.id) || {}).bultos || 0;
+    const bultosPP = (e) => Math.round(((pres.ppEn[linea.pp] || []).find(x => x.id === e.id) || {}).bultos || 0);
     const anclasCod = aEstado((pres.codEn[linea.codigo] || []).slice().sort((a, b) => b.bultos - a.bultos)).filter(e => !anclasPP.includes(e));
 
     // A) Completar donde ya está esta PP
@@ -318,13 +320,14 @@ function dsAgregarLinea() {
             ${productos.map(p => `<option value="${p.codigo}">${p.nombre}</option>`).join('')}
         </select>
         <div style="display: flex; gap: 8px; margin-top: 8px;">
-            <div style="flex: 1.2;"><label>PP</label><input id="ds-pp-${i}" type="text" inputmode="numeric" maxlength="8" placeholder="00-00-00" oninput="formatearMascara(this); dsVistaPrevia(${i})"></div>
+            <div style="flex: 1.2;"><label>PP</label><input id="ds-pp-${i}" type="text" inputmode="numeric" maxlength="8" placeholder="00-00-00" oninput="formatearMascara(this); dsVistaPrevia(${i}); dsRevisarTodasLasPP()"></div>
             <div style="flex: 1.1;"><label>Toneladas</label><input id="ds-ton-${i}" type="number" inputmode="decimal" min="0" step="0.0001" placeholder="21.6000" oninput="dsVistaPrevia(${i})"></div>
             <div style="flex: 1;"><label>N° sacos/sacas</label><input id="ds-uni-${i}" type="number" inputmode="numeric" min="0" step="1" placeholder="24" oninput="dsVistaPrevia(${i})"></div>
         </div>
         <div style="font-size: 10px; color: #a0aec0; margin-top: 4px;">Toneladas: el número de la línea «NOTA: EL PESO … ES DE … TONELADAS» (con sus decimales). N° sacos/sacas: el que dice «… SACAS» o «… SACOS» en el detalle.</div>
         <div id="ds-prev-${i}" style="font-size: 12px; color: #718096; margin-top: 6px; min-height: 16px;"></div>
-        <div id="ds-avisos-${i}" style="font-size: 11px; margin-top: 4px;"></div>`;
+        <div id="ds-avisos-${i}" style="font-size: 11px; margin-top: 4px;"></div>
+        <div id="ds-pp-stock-${i}" style="font-size: 11px; margin-top: 2px;"></div>`;
     cont.appendChild(div);
     dsNumerar();
 }
@@ -335,6 +338,7 @@ function dsQuitarLinea(i) {
     if (div) div.remove();
     if (!cont.querySelector('.ds-linea')) dsAgregarLinea();
     dsNumerar();
+    dsRevisarTodasLasPP();
 }
 
 function dsNumerar() {
@@ -443,6 +447,75 @@ function dsMostrar(resultados) {
         ${html}
         <div style="font-size: 11px; color: #a0aec0;">Sugerencia según el stock registrado a las ${hora}. Si ya se descargó otro camión que todavía no se registró, el espacio puede haber cambiado. La decisión final es del operador.</div>`;
     if (cont.scrollIntoView) cont.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// ====================================================================
+// 🔎 Revisión de la PP contra el stock
+// - Si la PP ya está en el stock: se confirma (y dónde está).
+// - Si no está pero se parece mucho a una que sí está (1 dígito de diferencia): se avisa, con un botón para usarla.
+//   (No se avisa si esa PP parecida viene en otra línea de la misma guía: son PP distintas, como 13-06-26 y 14-06-26.)
+// - Si no se parece a ninguna: se informa que es una PP nueva.
+// ====================================================================
+
+const dsSoloDigitos = (pp) => String(pp).replace(/\D/g, '');
+
+function dsDiferenciasPP(a, b) {
+    const x = dsSoloDigitos(a), y = dsSoloDigitos(b);
+    if (x.length !== 6 || y.length !== 6) return 99;
+    let d = 0;
+    for (let i = 0; i < 6; i++) if (x[i] !== y[i]) d++;
+    return d;
+}
+
+function dsUbicacionesDePP(ppEn, pp, max) {
+    const ubis = (ppEn[pp] || []).slice().sort((a, b) => b.bultos - a.bultos);
+    return { lista: ubis.slice(0, max).map(u => ({ id: u.id, bultos: Math.round(u.bultos) })), mas: Math.max(0, ubis.length - max) };
+}
+
+// ppsDeLaGuia: las PP de las OTRAS líneas de la guía
+function dsRevisarPPContraStock(pp, ppsDeLaGuia) {
+    if (!/^\d{2}-\d{2}-\d{2}$/.test(pp)) return { estado: 'incompleta' };
+    const { ppEn } = dsPresencia();
+    if (ppEn[pp]) return { estado: 'existe', ...dsUbicacionesDePP(ppEn, pp, 3) };
+    const parecidas = Object.keys(ppEn).filter(p => p !== pp && !(ppsDeLaGuia || []).includes(p) && dsDiferenciasPP(p, pp) === 1);
+    if (parecidas.length > 0) {
+        return { estado: 'parecida', parecidas: parecidas.slice(0, 3).map(p => ({ pp: p, ...dsUbicacionesDePP(ppEn, p, 2) })) };
+    }
+    return { estado: 'nueva' };
+}
+
+const dsTextoUbis = (r) => r.lista.map(u => `${u.id} (${u.bultos} bultos)`).join(', ') + (r.mas > 0 ? ` y ${r.mas} más` : '');
+
+function dsRevisarTodasLasPP() {
+    const lineas = [...document.querySelectorAll('#ds-lineas .ds-linea')];
+    const valores = lineas.map(d => ({ i: d.dataset.i, pp: (document.getElementById(`ds-pp-${d.dataset.i}`) || {}).value || '' }));
+    valores.forEach(({ i, pp }) => {
+        const cont = document.getElementById(`ds-pp-stock-${i}`);
+        if (!cont) return;
+        const otras = valores.filter(v => v.i !== i && v.pp.trim()).map(v => v.pp.trim());
+        const r = dsRevisarPPContraStock(pp.trim(), otras);
+        if (r.estado === 'existe') {
+            cont.innerHTML = `<div style="color: #276749;">✔ Esta PP ya está en el stock: ${dsTextoUbis(r)}</div>`;
+            if (dsDesdeFoto) dsResaltar(`ds-pp-${i}`, '#38a169');
+        } else if (r.estado === 'parecida') {
+            cont.innerHTML = r.parecidas.map(p => `<div style="color: #b7791f; font-weight: bold;">⚠️ Esta PP no está en el stock, pero se parece a la ${p.pp} (${dsTextoUbis(p)}), que sí está: ¿es esa?
+                <button type="button" onclick="dsUsarPP(${i}, '${p.pp}')" style="margin-left: 4px; background: #dd6b20; color: #fff; border: none; border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer;">Usar ${p.pp}</button></div>`).join('')
+                + '<div style="color: #a0aec0;">Si es una PP nueva, ignora este aviso.</div>';
+        } else if (r.estado === 'nueva') {
+            cont.innerHTML = '<div style="color: #718096;">PP nueva: no hay stock registrado con esta PP.</div>';
+        } else {
+            cont.innerHTML = '';
+        }
+    });
+}
+
+function dsUsarPP(i, pp) {
+    const campo = document.getElementById(`ds-pp-${i}`);
+    if (!campo) return;
+    campo.value = pp;
+    campo.style.removeProperty('border');
+    dsVistaPrevia(i);
+    dsRevisarTodasLasPP();
 }
 
 // ====================================================================
@@ -729,6 +802,7 @@ function dsLlenarDesdeGuia(guia) {
     });
 
     dsDesdeFoto = true;
+    dsRevisarTodasLasPP();
     const w = document.getElementById('ds-confirmar-wrap');
     w.style.display = 'flex';
     document.getElementById('ds-confirmar').checked = false;
