@@ -3627,10 +3627,14 @@ function cerrarModalLoginAdmin() {
  * Procesa el formulario e inicia sesión en Firebase con Email y Contraseña.
  * @param {Event} e - Evento submit del formulario HTML.
  */
+// Los usuarios invitados entran con un nombre de usuario (sin correo). Internamente se les agrega este dominio ficticio.
+const DOMINIO_USUARIOS = 'bodegapt.example.com';
+
 function ejecutarLoginAdmin(e) {
     e.preventDefault();
-    
-    const email = document.getElementById('input-login-email').value.trim();
+
+    const entrada = document.getElementById('input-login-email').value.trim();
+    const email = entrada.includes('@') ? entrada : entrada.toLowerCase() + '@' + DOMINIO_USUARIOS;
     const password = document.getElementById('input-login-password').value;
     const errorDiv = document.getElementById('msg-login-error');
 
@@ -3647,7 +3651,7 @@ function ejecutarLoginAdmin(e) {
         .catch((error) => {
             console.error("Error al autenticar:", error.code, error.message);
             if (errorDiv) {
-                errorDiv.innerText = "Correo o contraseña incorrectos.";
+                errorDiv.innerText = "Usuario o contraseña incorrectos.";
                 errorDiv.style.display = 'block';
             }
         });
