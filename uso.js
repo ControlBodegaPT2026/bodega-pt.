@@ -3,7 +3,8 @@
 // - Registra aperturas, dispositivos distintos y consultas, sin datos personales.
 // - La ventana "Uso del sistema" es solo para el administrador (no aparece en el PDF).
 // Depende de app.js: firebase (auth y database), render
-// Opcional: abrirModalMapa (mapa.js) y abrirModalGraficos (graficos.js) para contar su uso
+// Se enlaza (sin modificar esos archivos) con: abrirModalMapa (mapa.js), cambiarTabModal (pestañas de stock),
+// dsMostrar (descarga sugerida) y la ventana del asistente virtual
 // ====================================================================
 
 const USO = {
@@ -98,7 +99,23 @@ function usoRegistrarVisita() {
     });
 })();
 
-// Consultas: búsquedas completas de PP, detalle de ubicaciones, mapa y gráficos
+// ---------- Consultas que se miden (solo cosas que también puede hacer un operador) ----------
+//  busqueda  : PP completa escrita en el buscador
+//  detalle   : tocar una tarjeta de ubicación (ver qué PP tiene) o una fila de "Stock por PP" (ver ese material)
+//  mapa      : abrir el mapa de ocupación
+//  asistente : pregunta hecha al asistente virtual (escrita o por voz)
+//  stock     : abrir "Stock Bodega" o "Stock Total" (pestañas del detalle de stock)
+//  descarga  : cálculo de una sugerencia en "Descarga sugerida"
+const USO_CONSULTAS = [
+    ['busqueda', 'Búsquedas de PP'],
+    ['detalle', 'Detalle de una ubicación o de un material'],
+    ['mapa', 'Mapa de ocupación'],
+    ['asistente', 'Asistente virtual (preguntas)'],
+    ['stock', 'Informes de stock (Stock Bodega / Stock Total)'],
+    ['descarga', 'Descarga sugerida (cálculos)']
+];
+const USO_REGEX_CONSULTA = new RegExp('^(' + USO_CONSULTAS.map(c => c[0]).join('|') + ')_(op|ad)$');
+
 document.addEventListener('input', (e) => {
     if (e.target && e.target.id === 'busqueda' && String(e.target.value).length === 8) usoContar('busqueda');
 }, true);
@@ -108,12 +125,32 @@ document.addEventListener('click', (e) => {
     if (t && t.closest && (t.closest('.card-ubi') || t.closest('#tabla-stock tbody tr'))) usoContar('detalle');
 }, true);
 
-['abrirModalMapa', 'abrirModalGraficos'].forEach(nombre => {
-    const original = window[nombre];
-    if (typeof original !== 'function') return;
-    const tipo = nombre === 'abrirModalMapa' ? 'mapa' : 'graficos';
-    window[nombre] = function () { usoContar(tipo); return original.apply(this, arguments); };
-});
+// El resto se enlaza cuando ya cargaron todos los scripts (así el orden de los archivos no importa)
+function usoInstalarGanchos() {
+    const envolver = (nombre, accion) => {
+        const original = window[nombre];
+        if (typeof original !== 'function' || original.__usoMedido) return;
+        const nueva = function () { try { accion.apply(this, arguments); } catch (e) { /* medir nunca debe romper nada */ } return original.apply(this, arguments); };
+        nueva.__usoMedido = true;
+        window[nombre] = nueva;
+    };
+    envolver('abrirModalMapa', () => usoContar('mapa'));
+    envolver('cambiarTabModal', (tab) => { if (tab === 'general' || tab === 'consolidado') usoContar('stock'); });
+    envolver('dsMostrar', () => usoContar('descarga'));
+
+    // Asistente virtual: cada mensaje que escribe (o dicta) la persona se dibuja alineado a la derecha
+    const chat = document.getElementById('cuerpo-mensajes-chat');
+    if (chat && !chat.__usoObservado) {
+        chat.__usoObservado = true;
+        new MutationObserver((cambios) => {
+            cambios.forEach(c => c.addedNodes.forEach(n => {
+                if (n.nodeType === 1 && /align-self:\s*flex-end/.test(n.getAttribute('style') || '')) usoContar('asistente');
+            }));
+        }).observe(chat, { childList: true });
+    }
+}
+if (document.readyState === 'complete') usoInstalarGanchos();
+else window.addEventListener('load', usoInstalarGanchos);
 
 // ====================================================================
 // Ventana "Uso del sistema" (solo administrador)
@@ -126,13 +163,16 @@ function usoProcesar(raw, dias) {
 
     const horas = Array(24).fill(0);
     const equipo = { mo: 0, pc: 0 };
-    const consultas = { busqueda: 0, detalle: 0, mapa: 0, graficos: 0 };
+    const consultas = {};
+    USO_CONSULTAS.forEach(c => { consultas[c[0]] = 0; });
     const unicos = new Set();
     let aperturasOp = 0, aperturasAd = 0, consultasOp = 0, diasConUso = 0;
 
     const porDia = fechas.map(dia => {
         const d = raw[dia] || {};
         let op = 0, ad = 0, cons = 0;
+        const porTipo = {};
+        USO_CONSULTAS.forEach(c => { porTipo[c[0]] = 0; });
         for (const clave in (d.v || {})) {
             const m = /^(\d\d)-(op|ad)-(mo|pc)$/.exec(clave);
             if (!m) continue;
@@ -144,14 +184,14 @@ function usoProcesar(raw, dias) {
             if (d.d[id] === 'op') { disp++; unicos.add(id); }
         }
         for (const clave in (d.c || {})) {
-            const m = /^(busqueda|detalle|mapa|graficos)_(op|ad)$/.exec(clave);
+            const m = USO_REGEX_CONSULTA.exec(clave);
             if (!m || m[2] !== 'op') continue;
             const n = Number(d.c[clave]) || 0;
-            cons += n; consultas[m[1]] += n;
+            cons += n; consultas[m[1]] += n; porTipo[m[1]] += n;
         }
         aperturasOp += op; aperturasAd += ad; consultasOp += cons;
         if (op + ad + disp + cons > 0) diasConUso++;
-        return { dia, op, ad, disp, cons };
+        return { dia, op, ad, disp, cons, porTipo };
     });
 
     return { fechas, porDia, horas, equipo, consultas, dispositivosUnicos: unicos.size, aperturasOp, aperturasAd, consultasOp, diasConUso };
@@ -260,7 +300,8 @@ function usoRender() {
         <div style="font-size: 13px; font-weight: bold; color: #2d3748; margin-bottom: 8px;">${titulo}</div>${cuerpo}</div>`;
 
     const tot = r.equipo.mo + r.equipo.pc;
-    const nombres = { busqueda: 'Búsquedas de PP', detalle: 'Detalle de ubicaciones y materiales', mapa: 'Mapa de ocupación', graficos: 'Gráficos' };
+    const nombres = {};
+    USO_CONSULTAS.forEach(c => { nombres[c[0]] = c[1]; });
 
     document.getElementById('uso-contenido').innerHTML = `
         <div style="display: flex; flex-wrap: wrap; gap: 8px;">
@@ -275,7 +316,16 @@ function usoRender() {
         ${seccion('Horario de uso (aperturas por hora)', usoColumnas(r.horas, '#dd6b20', i => String(i).padStart(2, '0') + ':00 h', 56) +
             `<div style="display: flex; justify-content: space-between; font-size: 10px; color: #a0aec0; margin-top: 3px;"><span>00 h</span><span>06 h</span><span>12 h</span><span>18 h</span><span>23 h</span></div>`)}
         <div style="display: flex; flex-wrap: wrap; gap: 12px;">
-            <div style="flex: 1 1 280px;">${seccion('Qué consultan', usoBarras(Object.keys(nombres).map(k => ({ nombre: nombres[k], valor: r.consultas[k] })), '#805ad5'))}</div>
+            <div style="flex: 1 1 280px;">${seccion('Qué consultan', usoBarras(Object.keys(nombres).map(k => ({ nombre: nombres[k], valor: r.consultas[k] })), '#805ad5') +
+                `<details style="margin-top: 6px; font-size: 11px; color: #718096;"><summary style="cursor: pointer;">¿Qué mide cada una?</summary>
+                    <div style="margin-top: 4px; line-height: 1.5;">
+                        <b>Búsquedas de PP:</b> cada vez que se escribe una PP completa en el buscador.<br>
+                        <b>Detalle:</b> tocar una tarjeta de ubicación (por ejemplo A4) para ver qué PP tiene, o una fila de «Stock por PP» para ver ese material.<br>
+                        <b>Mapa de ocupación:</b> abrir el mapa.<br>
+                        <b>Asistente virtual:</b> cada pregunta que le hacen, escrita o por voz.<br>
+                        <b>Informes de stock:</b> abrir «Stock Bodega» o «Stock Total».<br>
+                        <b>Descarga sugerida:</b> cada vez que se calcula dónde descargar un camión.
+                    </div></details>`)}</div>
             <div style="flex: 1 1 280px;">${seccion('Tipo de equipo', tot === 0 ? '<div style="color:#a0aec0; font-size:12px;">Sin datos.</div>' : usoBarras([{ nombre: '📱 Celular', valor: r.equipo.mo, color: '#3182ce' }, { nombre: '🖥️ Computador', valor: r.equipo.pc, color: '#718096' }]))}</div>
         </div>
         <details style="margin-top: 12px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px;">
@@ -300,7 +350,8 @@ function usoExportarExcel() {
         'Aperturas (operadores)': d.op,
         'Aperturas (administrador)': d.ad,
         'Equipos distintos (operadores)': d.disp,
-        'Consultas (operadores)': d.cons
+        'Consultas (operadores)': d.cons,
+        ...Object.fromEntries(USO_CONSULTAS.map(c => ['· ' + c[1], d.porTipo[c[0]]]))
     }));
     const hoja = XLSX.utils.json_to_sheet(filas);
     const libro = XLSX.utils.book_new();
