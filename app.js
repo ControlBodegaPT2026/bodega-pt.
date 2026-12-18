@@ -363,6 +363,15 @@ let maestroProductos = {};
 let bodegaActual = "principal";
 let db = {};
 let logs = [];
+// Nombre con que se anota en el historial quién hizo cada movimiento:
+// invitados (usuario@dominio interno) -> su nombre de usuario; cuenta con correo real -> "administrador"
+function nombreUsuarioActual() {
+    const u = firebase.auth().currentUser;
+    if (!u || !u.email) return '';
+    const email = String(u.email).toLowerCase();
+    const sufijo = '@' + (typeof DOMINIO_USUARIOS !== 'undefined' ? DOMINIO_USUARIOS : 'bodegapt.example.com');
+    return email.endsWith(sufijo) ? email.slice(0, -sufijo.length) : 'administrador';
+}
 
 // ====================================================================
 // 🔄 7. GESTIÓN Y TRASPASO DE BODEGAS
@@ -601,7 +610,7 @@ function continuarProcesarAccion(tipo, pp, kg, ubi, ppInput) {
     }
 
     // Añadimos el nuevo registro al historial global preservando integridad
-    logs.unshift({ tipo, pp, kg, ubi, fecha: new Date().toLocaleString() });
+    logs.unshift({ tipo, pp, kg, ubi, fecha: new Date().toLocaleString(), usuario: nombreUsuarioActual() });
 
     // Limpieza e interactividad en la interfaz de usuario
     if (ppInput) {
@@ -1170,7 +1179,7 @@ function renderHistorial() {
                     <i class='bx ${iconClass}' style='color:${iconColor}; font-size: 24px; margin-right: 10px;'></i>
                     <div style="flex-grow: 1;">
                         <b class="${fifoLog.alerta ? 'pp-antigua-texto' : ''}">${l.pp}</b>${badgeFIFO} - ${l.kg} kg en <b>${l.ubi}</b> 
-                        <small style="display: block; color: #777;">${l.fecha}</small>
+                        <small style="display: block; color: #777;">${l.fecha}${l.usuario ? ' · ' + l.usuario : ''}</small>
                     </div>
                 </div>`;
     }).join('');
@@ -2751,7 +2760,8 @@ function ejecutarMovimientoInterno() {
             pp, 
             kg, 
             ubi: `${origen} ➡️ ${destino}`, 
-            fecha: new Date().toLocaleString() 
+            fecha: new Date().toLocaleString(),
+            usuario: nombreUsuarioActual()
         });
     }
 
