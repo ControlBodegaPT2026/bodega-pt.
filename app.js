@@ -281,6 +281,13 @@ function completarTareaAdmin() {
 // 📦 6. VARIABLES GLOBALES DE DISEÑO DE ALMACÉN
 // ====================================================================
 const pesosValidos = [1350, 1100, 1200, 1000, 1088.6, 907.2, 1224.72, 875];
+
+// Un peso "divide justo" los kilos si son un múltiplo exacto de ese peso (con menos de 1 kg de diferencia)
+function divideJusto(kg, p) {
+    const n = Math.round(kg / p);
+    return n >= 1 && Math.abs(kg - n * p) < 1;
+}
+
 let bultoSeleccionado = {
     ingreso: null,
     salida: null
@@ -726,7 +733,7 @@ function autoSeleccionarBulto(tipo) {
 
     // Búsqueda del peso óptimo divisible
     let encontrado = pesosValidos.find(p => 
-        Math.abs((kg / p) - Math.round(kg / p)) < 0.01
+        divideJusto(kg, p)
     );
 
     if (!encontrado) return;
@@ -2387,7 +2394,7 @@ function deshacer() {
         if (!db[ubi]) db[ubi] = {};
         if (!db[ubi][pp]) db[ubi][pp] = { kg: 0, bultos: 0 };
         
-        let pesoBulto = pesos.find(p => Math.abs((kg / p) - Math.round(kg / p)) < 0.01) || 1000;
+        let pesoBulto = pesos.find(p => divideJusto(kg, p)) || 1000;
         
         db[ubi][pp].kg += kg;
         db[ubi][pp].bultos += (kg / pesoBulto);
@@ -2406,7 +2413,7 @@ function deshacer() {
         }
         if (!db[origOriginal]) db[origOriginal] = {};
         if (!db[origOriginal][pp]) db[origOriginal][pp] = { kg: 0, bultos: 0 };
-        let pesoBulto = pesos.find(p => Math.abs((kg / p) - Math.round(kg / p)) < 0.01) || 1000;
+        let pesoBulto = pesos.find(p => divideJusto(kg, p)) || 1000;
         db[origOriginal][pp].kg += kg;
         db[origOriginal][pp].bultos += (kg / pesoBulto);
     }
@@ -2674,7 +2681,7 @@ function autoSeleccionarBultoMovimiento() {
     let encontrado = null;
     for (let p of pesos) {
         let division = kg / p;
-        if (Math.abs(division - Math.round(division)) < 0.01) {
+        if (divideJusto(kg, p)) {
             encontrado = p;
             break;
         }
