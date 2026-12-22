@@ -593,6 +593,7 @@ function continuarProcesarAccion(tipo, pp, kg, ubi, ppInput) {
     }
 
     // Procesamiento matemático de las existencias (Kilogramos y Bultos)
+    let bultosMovidos = bultosNuevos;   // bultos que realmente se suman o restan (se guardan para poder deshacer con exactitud)
     if (tipo === 'ingreso') {
         if (!db[ubi]) db[ubi] = {};
         if (!db[ubi][pp]) db[ubi][pp] = { kg: 0, bultos: 0 };
@@ -608,8 +609,9 @@ function continuarProcesarAccion(tipo, pp, kg, ubi, ppInput) {
             return;
         }
         let ratio = db[ubi][pp].bultos / db[ubi][pp].kg;
+        bultosMovidos = kg * ratio;
         db[ubi][pp].kg -= kg;
-        db[ubi][pp].bultos -= (kg * ratio);
+        db[ubi][pp].bultos -= bultosMovidos;
         
         // Limpieza de nodos vacíos para mantener limpia la estructura JSON
         if (db[ubi][pp].kg <= 0) delete db[ubi][pp];
@@ -617,7 +619,7 @@ function continuarProcesarAccion(tipo, pp, kg, ubi, ppInput) {
     }
 
     // Añadimos el nuevo registro al historial global preservando integridad
-    logs.unshift({ tipo, pp, kg, ubi, fecha: new Date().toLocaleString(), usuario: nombreUsuarioActual() });
+    logs.unshift({ tipo, pp, kg, ubi, fecha: new Date().toLocaleString(), usuario: nombreUsuarioActual(), bultos: bultosMovidos });
 
     // Limpieza e interactividad en la interfaz de usuario
     if (ppInput) {
@@ -2364,6 +2366,10 @@ function deshacer() {
     // 2. Extraemos los datos del último movimiento para mostrárelos al usuario
     const ultimoLog = logs[0]; 
     const { tipo, pp, kg, ubi } = ultimoLog;
+    // Bultos exactos que movió la operación original (los movimientos antiguos no los traen: en ese caso se calculan como antes)
+    const bultosExactos = typeof ultimoLog.bultos === 'number' ? ultimoLog.bultos : null;
+    const bultosExactosOrigen = typeof ultimoLog.bultosOrigen === 'number' ? ultimoLog.bultosOrigen : null;
+    const bultosExactosDestino = typeof ultimoLog.bultosDestino === 'number' ? ultimoLog.bultosDestino : null;
 
     // 3. Solicitamos confirmación explícita al operador antes de proceder
     const mensajeConfirmacion = `¿Estás seguro de deshacer el último movimiento?\n\n` +
@@ -2386,7 +2392,7 @@ function deshacer() {
         if (db[ubi] && db[ubi][pp]) {
             let ratio = db[ubi][pp].bultos / db[ubi][pp].kg;
             db[ubi][pp].kg -= kg;
-            db[ubi][pp].bultos -= (kg * ratio);
+            db[ubi][pp].bultos -= (bultosExactos !== null ? bultosExactos : kg * ratio);
             
             if (db[ubi][pp].kg <= 0.1) delete db[ubi][pp];
         }
@@ -2397,7 +2403,7 @@ function deshacer() {
         let pesoBulto = pesos.find(p => divideJusto(kg, p)) || 1000;
         
         db[ubi][pp].kg += kg;
-        db[ubi][pp].bultos += (kg / pesoBulto);
+        db[ubi][pp].bultos += (bultosExactos !== null ? bultosExactos : kg / pesoBulto);
     } else if (tipo === 'transferencia') {
         let partes = ubi.split(" ➡️ ");
         let origOriginal = partes[0];
@@ -2405,7 +2411,7 @@ function deshacer() {
 
         if (db[destOriginal] && db[destOriginal][pp]) {
             let ratioDest = db[destOriginal][pp].bultos / db[destOriginal][pp].kg;
-            let bultosRevertir = kg * ratioDest;
+            let bultosRevertir = bultosExactosDestino !== null ? bultosExactosDestino : kg * ratioDest;
             db[destOriginal][pp].kg -= kg;
             db[destOriginal][pp].bultos -= bultosRevertir;
             if (db[destOriginal][pp].kg <= 0.1) delete db[destOriginal][pp];
@@ -2415,7 +2421,7 @@ function deshacer() {
         if (!db[origOriginal][pp]) db[origOriginal][pp] = { kg: 0, bultos: 0 };
         let pesoBulto = pesos.find(p => divideJusto(kg, p)) || 1000;
         db[origOriginal][pp].kg += kg;
-        db[origOriginal][pp].bultos += (kg / pesoBulto);
+        db[origOriginal][pp].bultos += (bultosExactosOrigen !== null ? bultosExactosOrigen : kg / pesoBulto);
     }
 
     // 4. Quitamos del historial local en memoria
@@ -2750,8 +2756,9 @@ function ejecutarMovimientoInterno() {
 
     // Efectuar el traspaso matemático en local
     let ratioOrigen = db[origen][pp].bultos / db[origen][pp].kg;
+    const bultosOrigen = kg * ratioOrigen;   // bultos que salen del origen (se guardan para poder deshacer con exactitud)
     db[origen][pp].kg -= kg;
-    db[origen][pp].bultos -= (kg * ratioOrigen);
+    db[origen][pp].bultos -= bultosOrigen;
     if (db[origen][pp].kg <= 0) delete db[origen][pp];
     if (db[origen] && Object.keys(db[origen]).length === 0) delete db[origen];
 
@@ -2768,7 +2775,9 @@ function ejecutarMovimientoInterno() {
             kg, 
             ubi: `${origen} ➡️ ${destino}`, 
             fecha: new Date().toLocaleString(),
-            usuario: nombreUsuarioActual()
+            usuario: nombreUsuarioActual(),
+            bultosOrigen: bultosOrigen,
+            bultosDestino: bultosTraspaso
         });
     }
 
