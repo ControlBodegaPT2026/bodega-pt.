@@ -2737,6 +2737,15 @@ function ejecutarMovimientoInterno() {
         if (typeof notificar === 'function') notificar(`No hay stock suficiente en ${origen}`, "error");
         return;
     }
+    // Los bultos que salen del origen son EXACTAMENTE los que entran al destino (no se pierden ni se crean bultos).
+    // Si se mueve todo lo que hay (con 1 kg de margen), se mueven todos los kilos y bultos registrados.
+    // Si no, se mueven los del tipo de bulto elegido; y si eso fuera más de lo que hay en el origen, se mueve la parte proporcional.
+    if (kg >= db[origen][pp].kg - 1) {
+        kg = db[origen][pp].kg;
+        bultosTraspaso = db[origen][pp].bultos;
+    } else if (bultosTraspaso > db[origen][pp].bultos) {
+        bultosTraspaso = kg * (db[origen][pp].bultos / db[origen][pp].kg);
+    }
 
     // Validación de límites de capacidad del destino
     let ubiData = buscarUbicacionEnLayouts(destino);
@@ -2755,8 +2764,7 @@ function ejecutarMovimientoInterno() {
     }
 
     // Efectuar el traspaso matemático en local
-    let ratioOrigen = db[origen][pp].bultos / db[origen][pp].kg;
-    const bultosOrigen = kg * ratioOrigen;   // bultos que salen del origen (se guardan para poder deshacer con exactitud)
+    const bultosOrigen = bultosTraspaso;   // los mismos bultos salen del origen y entran al destino (se guardan para poder deshacer con exactitud)
     db[origen][pp].kg -= kg;
     db[origen][pp].bultos -= bultosOrigen;
     if (db[origen][pp].kg <= 0) delete db[origen][pp];
