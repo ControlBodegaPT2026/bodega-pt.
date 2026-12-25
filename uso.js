@@ -11,7 +11,9 @@ const USO = {
     MINUTOS_ENTRE_VISITAS: 20,   // si el mismo equipo recarga antes de este tiempo, no cuenta otra apertura
     CLAVE_DISPOSITIVO: 'bodega_dispositivo_id',
     CLAVE_ULTIMA_VISITA: 'bodega_ultima_visita',
-    CLAVE_DIA_DISPOSITIVO: 'bodega_dia_dispositivo'
+    CLAVE_DIA_DISPOSITIVO: 'bodega_dia_dispositivo',
+    CLAVE_EQUIPO_ADMIN: 'bodega_equipo_admin',   // marca de los equipos donde alguna vez se inició sesión como administrador
+    DIAS_HABITUAL: 3                              // un equipo es "habitual" si usó el sistema en este número de días o más
 };
 
 let usoRol = 'op';           // 'op' = operador, 'ad' = administrador
@@ -45,7 +47,9 @@ function usoTipoEquipo() {
 
 function usoCalcularRol(usuario) {
     const porUrl = new URLSearchParams(window.location.search).get('acceso') === 'panel';
-    return (usuario || porUrl) ? 'ad' : 'op';
+    let equipoAdmin = false;
+    try { equipoAdmin = localStorage.getItem(USO.CLAVE_EQUIPO_ADMIN) === '1'; } catch (e) { /* sin almacenamiento */ }
+    return (usuario || porUrl || equipoAdmin) ? 'ad' : 'op';
 }
 
 // ---------- Registro ----------
@@ -91,6 +95,7 @@ function usoRegistrarVisita() {
 (function () {
     let primera = true;
     firebase.auth().onAuthStateChanged((usuario) => {
+        if (usuario) { try { localStorage.setItem(USO.CLAVE_EQUIPO_ADMIN, '1'); } catch (e) { /* sin almacenamiento */ } }
         usoRol = usoCalcularRol(usuario);
         if (primera) {
             primera = false;
@@ -166,6 +171,11 @@ function usoProcesar(raw, dias) {
     const consultas = {};
     USO_CONSULTAS.forEach(c => { consultas[c[0]] = 0; });
     const unicos = new Set();
+    // Equipos (navegadores) que alguna vez entraron como administrador: no cuentan como operadores, ni hacia atrás
+    const idsAdmin = new Set();
+    for (const dia in raw) for (const id in ((raw[dia] || {}).d || {})) if (raw[dia].d[id] === 'ad') idsAdmin.add(id);
+    const excluidos = new Set();
+    const diasPorEquipo = {};
     let aperturasOp = 0, aperturasAd = 0, consultasOp = 0, diasConUso = 0;
 
     const porDia = fechas.map(dia => {
@@ -181,7 +191,10 @@ function usoProcesar(raw, dias) {
         }
         let disp = 0;
         for (const id in (d.d || {})) {
-            if (d.d[id] === 'op') { disp++; unicos.add(id); }
+            if (d.d[id] === 'op') {
+                if (idsAdmin.has(id)) { excluidos.add(id); continue; }
+                disp++; unicos.add(id); diasPorEquipo[id] = (diasPorEquipo[id] || 0) + 1;
+            }
         }
         for (const clave in (d.c || {})) {
             const m = USO_REGEX_CONSULTA.exec(clave);
@@ -194,7 +207,10 @@ function usoProcesar(raw, dias) {
         return { dia, op, ad, disp, cons, porTipo };
     });
 
-    return { fechas, porDia, horas, equipo, consultas, dispositivosUnicos: unicos.size, aperturasOp, aperturasAd, consultasOp, diasConUso };
+    const habituales = Object.values(diasPorEquipo).filter(n => n >= USO.DIAS_HABITUAL).length;
+    const conEquipos = porDia.filter(x => x.disp > 0);
+    const promedioEquipos = conEquipos.length ? conEquipos.reduce((t, x) => t + x.disp, 0) / conEquipos.length : 0;
+    return { fechas, porDia, horas, equipo, consultas, dispositivosUnicos: unicos.size, habituales, promedioEquipos, excluidosAdmin: excluidos.size, aperturasOp, aperturasAd, consultasOp, diasConUso };
 }
 
 const usoNum = (n) => new Intl.NumberFormat('de-DE').format(n);
@@ -306,13 +322,13 @@ function usoRender() {
     document.getElementById('uso-contenido').innerHTML = `
         <div style="display: flex; flex-wrap: wrap; gap: 8px;">
             ${tarjeta('Aperturas (operadores)', usoNum(r.aperturasOp), `${promedio(r.aperturasOp)} por día · +${usoNum(r.aperturasAd)} del administrador`, '#2b6cb0')}
-            ${tarjeta('Equipos distintos', usoNum(r.dispositivosUnicos), 'operadores que usaron el sistema', '#276749')}
+            ${tarjeta('Equipos habituales', usoNum(r.habituales), `usaron el sistema ${USO.DIAS_HABITUAL} días o más · ${usoNum(r.dispositivosUnicos)} navegadores distintos en total`, '#276749')}
             ${tarjeta('Consultas realizadas', usoNum(r.consultasOp), `${promedio(r.consultasOp)} por día`, '#805ad5')}
             ${tarjeta('Días con uso', `${r.diasConUso}`, `de ${usoPeriodo} días (${Math.round(r.diasConUso / usoPeriodo * 100)}%)`)}
         </div>
         ${seccion('Aperturas por día', usoColumnas(r.porDia.map(d => d.op), '#2b6cb0', i => usoFechaCorta(r.porDia[i].dia), 70) +
             `<div style="display: flex; justify-content: space-between; font-size: 10px; color: #a0aec0; margin-top: 3px;"><span>${usoFechaCorta(r.fechas[0])}</span><span>${usoFechaCorta(r.fechas[r.fechas.length - 1])}</span></div>`)}
-        ${seccion('Equipos distintos por día', usoColumnas(r.porDia.map(d => d.disp), '#38a169', i => usoFechaCorta(r.porDia[i].dia), 56))}
+        ${seccion(`Equipos por día (promedio ${new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 }).format(r.promedioEquipos)})`, usoColumnas(r.porDia.map(d => d.disp), '#38a169', i => usoFechaCorta(r.porDia[i].dia), 56))}
         ${seccion('Horario de uso (aperturas por hora)', usoColumnas(r.horas, '#dd6b20', i => String(i).padStart(2, '0') + ':00 h', 56) +
             `<div style="display: flex; justify-content: space-between; font-size: 10px; color: #a0aec0; margin-top: 3px;"><span>00 h</span><span>06 h</span><span>12 h</span><span>18 h</span><span>23 h</span></div>`)}
         <div style="display: flex; flex-wrap: wrap; gap: 12px;">
@@ -339,7 +355,7 @@ function usoRender() {
                 </table>
             </div>
         </details>
-        <div style="font-size: 11px; color: #a0aec0; margin-top: 10px;">Una apertura es una entrada al sistema (las recargas seguidas del mismo equipo, en menos de ${USO.MINUTOS_ENTRE_VISITAS} minutos, no se cuentan). Las cifras de operadores excluyen al administrador.</div>`;
+        <div style="font-size: 11px; color: #a0aec0; margin-top: 10px;">Una apertura es una entrada al sistema (las recargas seguidas del mismo equipo, en menos de ${USO.MINUTOS_ENTRE_VISITAS} minutos, no se cuentan). Las cifras de operadores excluyen al administrador y a los invitados.<br>Un "equipo" es un navegador de un celular o computador, no una persona: quien usa dos navegadores, navega en modo privado o borra los datos del navegador cuenta más de una vez. Por eso el dato más fiable es el de equipos habituales.${r.excluidosAdmin > 0 ? ` Se excluyeron ${r.excluidosAdmin} navegador(es) donde alguna vez se inició sesión como administrador.` : ''}</div>`;
 }
 
 function usoExportarExcel() {
